@@ -20,6 +20,7 @@ final class PrivacyCover {
                     self.alarmViews.forEach { $0.whitePhase = self.whitePhase }
                 }
             }
+            timer.tolerance = 0.1
             flashTimer = timer
             RunLoop.main.add(timer, forMode: .common)
         } else if !alarmSounding {
@@ -74,6 +75,7 @@ final class PrivacyCover {
             }
         } else {
             discardSnapshot()
+            guard !panels.isEmpty else { return }
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.15
                 panels.forEach { $0.animator().alphaValue = 0.0 }

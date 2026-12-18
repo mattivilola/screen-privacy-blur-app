@@ -140,6 +140,38 @@ final class FaceDetectionTests: XCTestCase {
         }
     }
 
+    func testLightAssistGatingForEmptyNormalFramesAndLowPowerMode() {
+        // Conclusive primary detections never need light assist.
+        XCTAssertFalse(FaceDetectionMerge.shouldRunLightAssist(
+            primary: [face(0.8)], lighting: .dark, isLowPowerModeEnabled: false, elapsedSinceLastAssist: nil
+        ))
+
+        // Partial face detections and non-normal lighting always run assist immediately.
+        XCTAssertTrue(FaceDetectionMerge.shouldRunLightAssist(
+            primary: [face(0.5)], lighting: .normal, isLowPowerModeEnabled: true, elapsedSinceLastAssist: 0.1
+        ))
+        XCTAssertTrue(FaceDetectionMerge.shouldRunLightAssist(
+            primary: [], lighting: .backlit, isLowPowerModeEnabled: true, elapsedSinceLastAssist: 0.1
+        ))
+        XCTAssertTrue(FaceDetectionMerge.shouldRunLightAssist(
+            primary: [], lighting: .dark, isLowPowerModeEnabled: true, elapsedSinceLastAssist: 0.1
+        ))
+
+        // Empty frames in normal lighting throttle to 1 Hz normally and skip in Low Power Mode.
+        XCTAssertTrue(FaceDetectionMerge.shouldRunLightAssist(
+            primary: [], lighting: .normal, isLowPowerModeEnabled: false, elapsedSinceLastAssist: nil
+        ))
+        XCTAssertFalse(FaceDetectionMerge.shouldRunLightAssist(
+            primary: [], lighting: .normal, isLowPowerModeEnabled: false, elapsedSinceLastAssist: 0.5
+        ))
+        XCTAssertTrue(FaceDetectionMerge.shouldRunLightAssist(
+            primary: [], lighting: .normal, isLowPowerModeEnabled: false, elapsedSinceLastAssist: 1.0
+        ))
+        XCTAssertFalse(FaceDetectionMerge.shouldRunLightAssist(
+            primary: [], lighting: .normal, isLowPowerModeEnabled: true, elapsedSinceLastAssist: nil
+        ))
+    }
+
     private func face(_ confidence: Double) -> DetectedFace {
         DetectedFace(confidence: confidence, yaw: 0, pitch: 0)
     }

@@ -39,6 +39,7 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var session: AVCaptureSession?
     private var sink: (@Sendable (CameraEvent) -> Void)?
     private var lastAnalysis: TimeInterval = 0
+    private var lastLightAssist: TimeInterval?
     private var ciContext: CIContext?
     private var preferredAssist: LightAssist?
     private var motionEvidence = CameraMotionEvidence()
@@ -164,6 +165,7 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 camera.unlockForConfiguration()
                 session = capture
                 lastAnalysis = 0
+                lastLightAssist = nil
         motionEvidence.reset()
                 capture.startRunning()
                 if !capture.isRunning { deliver(.unavailable("Camera could not start")) }
@@ -187,6 +189,7 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
         session = nil
         lastAnalysis = 0
+        lastLightAssist = nil
         motionEvidence.reset()
         ciContext = nil
         preferredAssist = nil
@@ -212,11 +215,21 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 let primary = try detectFaces(with: VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up))
                 var chosen = primary
                 var usedLightAssist = false
-                if !FaceDetectionMerge.isConclusive(primary) {
+                let elapsedSinceLastAssist = lastLightAssist.map { now - $0 }
+                if FaceDetectionMerge.shouldRunLightAssist(
+                    primary: primary,
+                    lighting: lighting.condition,
+                    isLowPowerModeEnabled: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                    elapsedSinceLastAssist: elapsedSinceLastAssist
+                ) {
+                    lastLightAssist = now
                     let assisted = lightAssistedFaces(from: buffer, lighting: lighting.condition,
                                                       adjustment: lighting.adjustment, primary: primary)
                     chosen = FaceDetectionMerge.preferred(primary, assisted)
                     usedLightAssist = chosen == assisted && FaceDetectionMerge.isConclusive(assisted)
+                }
+                if !chosen.isEmpty {
+                    lastLightAssist = nil
                 }
                 sink(.frame(FrameAnalysis(faces: FaceDetectionMerge.poses(chosen), time: now,
                                           lighting: lighting.condition, usedLightAssist: usedLightAssist, motionScore: motion, isObscured: obscured)))

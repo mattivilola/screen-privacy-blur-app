@@ -27,6 +27,21 @@ public enum FaceDetectionMerge {
         return hasUsablePose(face)
     }
 
+    /// Avoids running software re-exposures on every empty frame in normal
+    /// lighting when no viewer is present (e.g. while the screen stays covered).
+    public static func shouldRunLightAssist(
+        primary: [DetectedFace],
+        lighting: LightingCondition,
+        isLowPowerModeEnabled: Bool,
+        elapsedSinceLastAssist: TimeInterval?
+    ) -> Bool {
+        guard !isConclusive(primary) else { return false }
+        if !primary.isEmpty || lighting != .normal { return true }
+        guard !isLowPowerModeEnabled else { return false }
+        guard let elapsedSinceLastAssist else { return true }
+        return elapsedSinceLastAssist >= 1.0
+    }
+
     /// Never lets a later pass hide a face: more faces wins; equal counts prefer
     /// a usable pose, then the higher weakest confidence; otherwise keep `current`.
     public static func preferred(_ current: [DetectedFace], _ candidate: [DetectedFace]) -> [DetectedFace] {

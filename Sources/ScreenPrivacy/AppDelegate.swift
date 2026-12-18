@@ -57,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var watchdog: Timer?
     private var previewTimer: Timer?
     private var previewID: UUID?
+    private var menuOpen = false
     private var protectionCoverVisible = false
     private var protectionStatus = "Paused"
     private var protectionTone = DashboardTone.inactive
@@ -271,8 +272,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        guard menu === appMenu else { return }
+        menuOpen = true
         checkUpdatesItem.isEnabled = updaterController?.updater.canCheckForUpdates ?? false
         refreshAttentionMeter()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === appMenu else { return }
+        menuOpen = false
     }
 
     @objc private func toggle() {
@@ -389,10 +397,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.receive(event)
             }
         }
-        watchdog = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        let watchdog = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkFreshness() }
         }
-        if let watchdog { RunLoop.main.add(watchdog, forMode: .common) }
+        watchdog.tolerance = 0.2
+        self.watchdog = watchdog
+        RunLoop.main.add(watchdog, forMode: .common)
     }
 
     private func stopCapture() {
@@ -453,6 +463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshAttentionMeter() {
+        guard menuOpen else { return }
         attentionMeter.update(DashboardFormatting.attentionReading(
             protectionEnabled: enabled, suspended: suspended, analysis: latestAnalysis,
             now: ProcessInfo.processInfo.systemUptime, tolerance: attention.tolerance))
@@ -796,6 +807,7 @@ extension AppDelegate {
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshAlarm() }
         }
+        timer.tolerance = 0.05
         alarmTimer = timer
         RunLoop.main.add(timer, forMode: .common)
         refreshAlarm()

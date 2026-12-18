@@ -70,3 +70,9 @@ Live camera checks, energy profiling, and credentialed distribution verification
 - The full restricted-context run passed all targets except the existing CoreImage blur-render fixture. All six SnapshotBlurTests passed in the approved native context; release-tool guard checks also passed. The credentialed release pipeline runs the complete suite again outside the restricted context before packaging.
 - The native guided sensor window received fresh physical readings around 795 reports/second, reached the sensor-only movement result, and showed live metrics and graph with details expanded. Escape closed the window. A missing visual disclosure title found during this check was corrected before release.
 - The alarm presentation has rendered red/white phase and Reduce Motion checks. This is visual/UI validation, not new theft-detection, audio-hardware, broad sensor-model, energy, or interactive Sparkle-upgrade evidence.
+
+### 0.4.1 idle processing checks, 2026-12-18
+
+- GitHub CI passed for `b51bcae`. The native test run passed 134 tests and the release signing guard checks. The opt-in live accelerometer probe was skipped.
+- Automated coverage checks the one-second retry boundary, Low Power Mode, partial detections, and dark and backlit frames. The camera still performs primary detection on every analyzed frame.
+- The hands-on camera, display, sleep/wake and permission checks remain pending, as do energy profiling, a second-Mac download test and an interactive Sparkle upgrade. Battery savings have not been measured.

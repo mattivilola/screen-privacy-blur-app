@@ -1,5 +1,11 @@
 # Screen Privacy releases
 
+## 0.4.1
+
+- Reduce background work while protection is on and nobody is in view. In normal lighting, Screen Privacy tries exposure corrections at most once a second while the camera keeps finding no faces. Primary face detection runs at the same rate.
+- Skip those extra retries in Low Power Mode. If the screen stays covered when you return, try moving into better light. Partial face detections and difficult lighting still get immediate correction.
+- Refresh the attention meter only while the menu is open and let macOS group timer wakeups to help conserve battery power.
+
 ## 0.4.0
 
 - Make the menu dashboard easier to scan with larger status text, clear camera guidance, and plain-language setting labels. Exact angles, delays, and movement thresholds remain available on hover.

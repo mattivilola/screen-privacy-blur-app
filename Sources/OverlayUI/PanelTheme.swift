@@ -50,14 +50,15 @@ extension DashboardTone {
     }
 }
 
-/// A single-line label; `wraps` lets it flow onto more lines inside its frame.
+/// A single-line label; `wraps` lets it flow onto more lines inside its frame. `color` defaults to
+/// `textPrimary` in the body: Swift 6.1 crashes on main-actor default arguments in property initializers.
 @MainActor
 func makePanelLabel(_ text: String = "", size: CGFloat = 13, weight: NSFont.Weight = .regular,
-                    color: NSColor = PanelTheme.textPrimary, frame: NSRect = .zero,
+                    color: NSColor? = nil, frame: NSRect = .zero,
                     alignment: NSTextAlignment = .left, wraps: Bool = false) -> NSTextField {
     let field = NSTextField(labelWithString: text)
     field.font = .systemFont(ofSize: size, weight: weight)
-    field.textColor = color
+    field.textColor = color ?? PanelTheme.textPrimary
     field.alignment = alignment
     field.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
     field.maximumNumberOfLines = wraps ? 0 : 1

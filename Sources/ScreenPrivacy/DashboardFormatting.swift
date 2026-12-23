@@ -3,10 +3,17 @@ import Foundation
 import OverlayUI
 import SnapshotCore
 
-/// Pure text and tone decisions for the menu dashboard.
+/// Pure text and tone decisions for the control panel.
 enum DashboardFormatting {
     /// Camera frames older than this no longer describe what the user is doing.
     private static let staleAnalysisAge: TimeInterval = 1.5
+
+    /// Status strings read "Title · explanation"; the panel shows the two parts separately.
+    static func statusParts(_ status: String) -> (title: String, message: String?) {
+        guard let separator = status.range(of: " · ") else { return (status, nil) }
+        let message = status[separator.upperBound...]
+        return (String(status[..<separator.lowerBound]), message.prefix(1).uppercased() + message.dropFirst())
+    }
 
     static func toleranceReading(_ tolerance: Double) -> SettingReading {
         let limits = AttentionLimits(tolerance: tolerance)
@@ -39,7 +46,7 @@ enum DashboardFormatting {
                                  now: TimeInterval, tolerance: Double) -> AttentionMeterReading {
         guard protectionEnabled else {
             return AttentionMeterReading(statusText: "Paused", tone: .inactive, ratio: nil,
-                                         detail: "Enable protection to see live head direction")
+                                         detail: "Enable protection to see live head direction", coverage: 0)
         }
         guard !suspended else {
             return AttentionMeterReading(statusText: "Suspended", tone: .inactive, ratio: nil,

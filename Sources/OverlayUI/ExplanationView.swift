@@ -51,26 +51,3 @@ public final class ExplanationView: NSView {
     }
     required init?(coder: NSCoder) { nil }
 }
-
-/// A readable note in a menu, with no disabled-text contrast penalty.
-@MainActor
-public final class MenuNoteView: NSView {
-    private let label = NSTextField(wrappingLabelWithString: "")
-    public init(text: String) {
-        super.init(frame: NSRect(x: 0, y: 0, width: MenuDashboard.width, height: 40))
-        label.font = .systemFont(ofSize: 12)
-        label.textColor = .secondaryLabelColor
-        addSubview(label)
-        update(text: text)
-    }
-    required init?(coder: NSCoder) { nil }
-    public func update(text: String) {
-        label.stringValue = text
-        let width = MenuDashboard.width - 40
-        let height = ceil((text as NSString).boundingRect(with: NSSize(width: width - 4, height: 1000),
-            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: label.font!]).height) + 4
-        frame.size.height = max(28, height + 12)
-        label.frame = NSRect(x: 20, y: 6, width: width, height: max(16, height))
-        toolTip = text
-    }
-}

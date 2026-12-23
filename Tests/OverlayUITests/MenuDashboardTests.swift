@@ -1,5 +1,4 @@
 import XCTest
-import AppKit
 @testable import OverlayUI
 
 final class MenuDashboardTests: XCTestCase {
@@ -28,22 +27,23 @@ final class MenuDashboardTests: XCTestCase {
         XCTAssertEqual(AttentionMeterScale.tone(forRatio: 3, recoveryFraction: recovery), .alert)
     }
 
-    @MainActor
-    func testLongLightingAdviceFitsInTheDashboard() async throws {
-        let view = AttentionMeterView(recoveryFraction: 0.8)
-        for advice in ["Shade the lens or turn the camera away from bright light.",
-                       "Turn the camera away from the bright background, or shade the lens."] {
-            view.update(AttentionMeterReading(statusText: "Possible sun glare", tone: .alert,
-                                             ratio: nil, detail: advice))
-            let label = try XCTUnwrap(view.subviews.compactMap { $0 as? NSTextField }
-                .first { $0.stringValue == advice })
-            let font = try XCTUnwrap(label.font)
-            let textBounds = (advice as NSString).boundingRect(
-                with: NSSize(width: label.bounds.width - 4, height: 1000),
-                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
-            XCTAssertLessThanOrEqual(ceil(textBounds.height), label.bounds.height)
-            XCTAssertTrue(view.bounds.contains(label.frame))
-            XCTAssertEqual(view.toolTip, "Possible sun glare\n\(advice)")
-        }
+    func testReadingCoverageFollowsTheMeterAndCoversTheScreenWithoutAFace() {
+        XCTAssertEqual(reading(ratio: nil).coverage, 1)
+        XCTAssertEqual(reading(ratio: 0).coverage, 0)
+        XCTAssertEqual(reading(ratio: 1).coverage, 2.0 / 3, accuracy: 1e-9)
+        XCTAssertEqual(reading(ratio: 4).coverage, 1)
+    }
+
+    func testGlassReachesTheEyeAtTheLimitAndClearsItAtHalfTheLimit() {
+        let geometry = EyeStageGeometry(size: CGSize(width: 352, height: 112))
+        XCTAssertEqual(geometry.glassEdge(coverage: reading(ratio: 1).coverage), geometry.eyeRect.minX, accuracy: 1e-9)
+        XCTAssertEqual(geometry.glassEdge(coverage: reading(ratio: 0.5).coverage), geometry.eyeRect.maxX, accuracy: 1e-9)
+        XCTAssertEqual(geometry.tickX(ratio: 1), geometry.eyeRect.minX, accuracy: 1e-9)
+        // A sliver stays parked at the right edge.
+        XCTAssertEqual(geometry.glassEdge(coverage: 0), 352 * 0.94, accuracy: 1e-9)
+    }
+
+    private func reading(ratio: Double?) -> AttentionMeterReading {
+        AttentionMeterReading(statusText: "", tone: .good, ratio: ratio, detail: "")
     }
 }

@@ -18,7 +18,7 @@ Automated tests exercise the attention state machine, not real-world gaze accura
 - Confirm the intended relative privacy benefit with a controlled check: start a cover, then create a new message or move a window behind it. The later change must not appear until uncovering. Record whether text or window shapes from the initial snapshot remain recognizable; do not describe the result as a lock, authentication, or a general concealment guarantee.
 - Deny or revoke Screen Recording permission in System Settings, then cover and Preview. Confirm the opaque neutral fallback appears without a retry loop or a live/partial screen image. Re-grant permission and follow the app's relaunch guidance if macOS requires it. Test a DRM/protected-video window and TCC capture failure: macOS may blank protected regions within a snapshot, while a failed screenshot must keep the opaque fallback. Do not claim protected content was captured or blurred.
 - Edit the custom message, save/cancel it, and relaunch. Test blank text, pasted long text, emoji, input-method composition, and very wide characters. Verify the live character count, three-line limit, and centered card bounds on small, large, and portrait displays. Saving while covered should update the message without briefly removing the cover.
-- Verify VoiceOver describes the menu item, status, and both sliders (Tolerance and Blur level); operate the menu with the keyboard.
+- Verify VoiceOver describes the menu bar item, status, and both sliders (Head movement and Blur level); operate the control panel with the keyboard.
 
 ## Energy and responsiveness
 
@@ -76,3 +76,10 @@ Live camera checks, energy profiling, and credentialed distribution verification
 - GitHub CI passed for `b51bcae`. The native test run passed 134 tests and the release signing guard checks. The opt-in live accelerometer probe was skipped.
 - Automated coverage checks the one-second retry boundary, Low Power Mode, partial detections, and dark and backlit frames. The camera still performs primary detection on every analyzed frame.
 - The hands-on camera, display, sleep/wake and permission checks remain pending, as do energy profiling, a second-Mac download test and an interactive Sparkle upgrade. Battery savings have not been measured.
+
+### 0.5.0 control panel checks, 2026-12-23
+
+- The full native test run and the release signing guard checks passed. New tests cover the panel's actions and disabled states, fixed page heights with long status texts, the eye and glass geometry, status text splitting, and the click that closes the panel.
+- Rendered and visually reviewed the main page while paused, looking at the screen, near the limit, covered without a face, and with the alarm sounding, plus the Alarm settings page.
+- The bundled app opened the real panel at the pop-up menu window level, above the privacy cover's level, and used 0.0% CPU while the paused panel was open. Esc, ⌘Q, closing from the status item, and the camera menu worked with synthetic events in a debug build.
+- Still pending by hand: the panel over an active cover and in a full-screen Space, live glass movement with the camera, VoiceOver, Increase Contrast, and an interactive Sparkle upgrade.

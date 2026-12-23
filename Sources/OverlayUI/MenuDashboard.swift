@@ -1,13 +1,6 @@
 import AppKit
 
-/// Layout shared by the views embedded in the status menu.
-public enum MenuDashboard {
-    public static let width: CGFloat = 340
-    fileprivate static let inset: CGFloat = 20
-    fileprivate static let contentWidth = width - inset * 2
-}
-
-/// Semantic color of a status, so meaning is consistent across the menu.
+/// Semantic color of a status, so meaning is consistent across the app.
 public enum DashboardTone: Sendable {
     case good, balanced, caution, alert, inactive
 
@@ -40,25 +33,29 @@ public struct SettingReading: Equatable {
 }
 
 /// What the live head-direction meter shows.
-public struct AttentionMeterReading: Equatable {
+public struct AttentionMeterReading: Equatable, Sendable {
     public let statusText: String
     public let tone: DashboardTone
-    /// Pose relative to the look-away limit (1 is the limit); nil leaves the bar empty.
+    /// Pose relative to the look-away limit (1 is the limit); nil when no pose is available.
     public let ratio: Double?
+    /// Fraction of the eye stage behind frosted glass; a reading without a usable face covers it all.
+    public let coverage: Double
     public let detail: String
     public let technicalDetail: String?
 
-    public init(statusText: String, tone: DashboardTone, ratio: Double?, detail: String, technicalDetail: String? = nil) {
+    public init(statusText: String, tone: DashboardTone, ratio: Double?, detail: String, technicalDetail: String? = nil,
+                coverage: Double? = nil) {
         self.statusText = statusText
         self.tone = tone
         self.ratio = ratio
+        self.coverage = coverage ?? ratio.map(AttentionMeterScale.fillFraction(for:)) ?? 1
         self.detail = detail
         self.technicalDetail = technicalDetail
     }
 }
 
 public enum AttentionMeterScale {
-    /// The bar's full width represents 150% of the look-away limit.
+    /// The meter's full width represents 150% of the look-away limit.
     public static let maximumRatio = 1.5
 
     public static func fillFraction(for ratio: Double) -> Double {
@@ -75,63 +72,17 @@ public enum AttentionMeterScale {
 
 // MARK: - Views
 
-@MainActor
-private func makeLabel(_ text: String = "", size: CGFloat = 13, weight: NSFont.Weight = .regular,
-                       color: NSColor = .labelColor, frame: NSRect,
-                       alignment: NSTextAlignment = .left) -> NSTextField {
-    let field = NSTextField(labelWithString: text)
-    field.font = .systemFont(ofSize: size, weight: weight)
-    field.textColor = color
-    field.alignment = alignment
-    field.lineBreakMode = .byTruncatingTail
-    field.allowsDefaultTighteningForTruncation = true
-    field.maximumNumberOfLines = 1
-    field.frame = frame
-    return field
-}
-
-/// A clear protection state, backed by text and a familiar symbol.
-@MainActor
-public final class StatusHeaderView: NSView {
-    private let icon = NSImageView(frame: NSRect(x: 20, y: 27, width: 28, height: 28))
-    private let titleField = makeLabel(size: 15, weight: .semibold,
-        frame: NSRect(x: 62, y: 31, width: MenuDashboard.width - 82, height: 40))
-    private let subtitleField = makeLabel(size: 12, color: .secondaryLabelColor,
-        frame: NSRect(x: 62, y: 10, width: MenuDashboard.width - 82, height: 18))
-
-    public init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: MenuDashboard.width, height: 80))
-        titleField.maximumNumberOfLines = 2
-        titleField.lineBreakMode = .byWordWrapping
-        titleField.cell?.wraps = true
-        titleField.cell?.isScrollable = false
-        icon.setAccessibilityElement(false)
-        addSubview(icon); addSubview(titleField); addSubview(subtitleField)
-        setAccessibilityElement(true); setAccessibilityRole(.staticText)
-    }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    public func update(title: String, subtitle: String, tone: DashboardTone, symbolName: String? = nil) {
-        titleField.stringValue = title
-        subtitleField.stringValue = subtitle
-        let symbol = symbolName ?? (tone == .inactive ? "pause.circle" : "eye")
-        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        icon.contentTintColor = tone.color
-        toolTip = "\(title)\n\(subtitle)"
-        setAccessibilityLabel("\(title). \(subtitle)")
-    }
-}
-
-/// A titled slider with a live value badge, end labels and a one-line explanation.
+/// A titled slider with a live value, end labels and a one-line explanation.
 @MainActor
 public final class SettingSliderView: NSView {
     private let describe: @MainActor (Double) -> SettingReading
     private let onChange: @MainActor (Double) -> Void
-    private let slider: NSSlider
+    private let slider = NSSlider()
     private let settingHint: String
-    private let badgeField: NSTextField
+    private let valueField: NSTextField
     private let detailField: NSTextField
+
+    public override var isFlipped: Bool { true }
 
     public init(title: String, leftLabel: String, rightLabel: String, accessibilityLabel: String,
                 toolTip: String, value: Double,
@@ -140,30 +91,34 @@ public final class SettingSliderView: NSView {
         self.describe = describe
         self.onChange = onChange
         self.settingHint = toolTip
-        let inset = MenuDashboard.inset
-        let width = MenuDashboard.width
-        slider = NSSlider(value: value, minValue: 0, maxValue: 1, target: nil, action: nil)
-        slider.frame = NSRect(x: 18, y: 38, width: width - 36, height: 24)
-        badgeField = makeLabel(size: 12, weight: .medium, frame: NSRect(x: 146, y: 64, width: width - 146 - inset, height: 18),
-                               alignment: .right)
-        badgeField.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        detailField = makeLabel(size: 11, color: .secondaryLabelColor,
-                                frame: NSRect(x: inset, y: 3, width: MenuDashboard.contentWidth, height: 17))
-        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 88))
+        let inset = PanelTheme.rowPadding
+        let width = PanelTheme.contentWidth
+        let contentWidth = width - inset * 2
+        valueField = makePanelLabel(size: 12, weight: .medium,
+                                    frame: textFrame(x: 130, y: 8, width: width - 130 - inset, height: 16), alignment: .right)
+        valueField.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        detailField = makePanelLabel(size: 11, color: PanelTheme.textSecondary,
+                                     frame: textFrame(x: inset, y: 62, width: contentWidth, height: 15))
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 84))
 
-        addSubview(makeLabel(title, weight: .medium, frame: NSRect(x: inset, y: 64, width: 130, height: 18)))
-        addSubview(badgeField)
+        addSubview(makePanelLabel(title, weight: .medium, frame: textFrame(x: inset, y: 7, width: 130 - inset, height: 17)))
+        addSubview(valueField)
+        slider.cell = PanelSliderCell()
+        slider.minValue = 0
+        slider.maxValue = 1
+        slider.doubleValue = value
+        slider.frame = NSRect(x: inset, y: 26, width: contentWidth, height: 20)
         slider.target = self
         slider.action = #selector(sliderChanged(_:))
         slider.isContinuous = true
         slider.setAccessibilityLabel(accessibilityLabel)
         slider.toolTip = toolTip
         addSubview(slider)
-        addSubview(makeLabel(leftLabel, size: 11, color: .secondaryLabelColor,
-                             frame: NSRect(x: inset, y: 22, width: 135, height: 16)))
-        addSubview(makeLabel(rightLabel, size: 11, color: .secondaryLabelColor,
-                             frame: NSRect(x: width - inset - 135, y: 22, width: 135, height: 16),
-                             alignment: .right))
+        addSubview(makePanelLabel(leftLabel, size: 11, color: PanelTheme.textSecondary,
+                                  frame: textFrame(x: inset, y: 46, width: contentWidth / 2, height: 15)))
+        addSubview(makePanelLabel(rightLabel, size: 11, color: PanelTheme.textSecondary,
+                                  frame: textFrame(x: width / 2, y: 46, width: contentWidth / 2, height: 15),
+                                  alignment: .right))
         addSubview(detailField)
         refresh(for: value)
     }
@@ -178,101 +133,9 @@ public final class SettingSliderView: NSView {
 
     private func refresh(for value: Double) {
         let reading = describe(value)
-        badgeField.stringValue = [reading.valueText, reading.tierName].filter { !$0.isEmpty }.joined(separator: " · ")
-        badgeField.textColor = .secondaryLabelColor
+        valueField.stringValue = [reading.valueText, reading.tierName].filter { !$0.isEmpty }.joined(separator: " · ")
         detailField.stringValue = reading.detail
         slider.toolTip = [settingHint, reading.technicalDetail].compactMap { $0 }.joined(separator: "\n")
         slider.setAccessibilityValueDescription([reading.valueText, reading.tierName].filter { !$0.isEmpty }.joined(separator: ", "))
-    }
-}
-
-/// Track, tone fill and the limit and return-range ticks of the live meter.
-@MainActor
-private final class MeterBarView: NSView {
-    private let recoveryFraction: Double
-    private var fill = 0.0
-    private var tone: DashboardTone = .inactive
-
-    init(frame: NSRect, recoveryFraction: Double) {
-        self.recoveryFraction = recoveryFraction
-        super.init(frame: frame)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func update(ratio: Double?, tone: DashboardTone) {
-        let newFill = ratio.map(AttentionMeterScale.fillFraction(for:)) ?? 0
-        guard newFill != fill || tone != self.tone else { return }
-        fill = newFill
-        self.tone = tone
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let track = NSRect(x: 0, y: 2, width: bounds.width, height: 6)
-        let trackPath = NSBezierPath(roundedRect: track, xRadius: 3, yRadius: 3)
-        NSColor.quaternaryLabelColor.setFill()
-        trackPath.fill()
-
-        if fill > 0 {
-            NSGraphicsContext.saveGraphicsState()
-            trackPath.addClip()
-            tone.color.setFill()
-            NSRect(x: 0, y: track.minY, width: bounds.width * fill, height: track.height).fill()
-            NSGraphicsContext.restoreGraphicsState()
-        }
-
-        tick(at: 1 / AttentionMeterScale.maximumRatio, color: .labelColor)
-        tick(at: recoveryFraction / AttentionMeterScale.maximumRatio,
-             color: NSColor.labelColor.withAlphaComponent(0.4))
-    }
-
-    private func tick(at fraction: Double, color: NSColor) {
-        color.setFill()
-        NSRect(x: bounds.width * fraction - 0.5, y: 0, width: 1, height: bounds.height).fill()
-    }
-}
-
-/// Live head direction against the look-away limit.
-@MainActor
-public final class AttentionMeterView: NSView {
-    private let statusField = makeLabel(size: 15, weight: .semibold,
-        frame: NSRect(x: MenuDashboard.inset, y: 62, width: MenuDashboard.contentWidth, height: 22))
-    private let bar: MeterBarView
-    private let detailField = makeLabel(size: 12, color: .secondaryLabelColor,
-        frame: NSRect(x: MenuDashboard.inset, y: 6, width: MenuDashboard.contentWidth, height: 34))
-    private var current: AttentionMeterReading?
-    private var accessibilitySummary: String?
-
-    public init(recoveryFraction: Double) {
-        bar = MeterBarView(frame: NSRect(x: MenuDashboard.inset, y: 44, width: MenuDashboard.contentWidth, height: 10),
-                           recoveryFraction: recoveryFraction)
-        super.init(frame: NSRect(x: 0, y: 0, width: MenuDashboard.width, height: 92))
-        detailField.maximumNumberOfLines = 2
-        detailField.lineBreakMode = .byWordWrapping
-        detailField.cell?.wraps = true
-        detailField.cell?.isScrollable = false
-        addSubview(statusField)
-        addSubview(bar)
-        addSubview(detailField)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.levelIndicator)
-        setAccessibilityLabel("Live head direction")
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    public func update(_ reading: AttentionMeterReading) {
-        guard reading != current else { return }
-        current = reading
-        statusField.stringValue = reading.statusText
-        statusField.textColor = .labelColor
-        detailField.stringValue = reading.detail
-        bar.update(ratio: reading.ratio, tone: reading.tone)
-        let summary = "\(reading.statusText). \(reading.detail)"
-        if summary != accessibilitySummary { setAccessibilityValue(summary); accessibilitySummary = summary }
-        toolTip = [reading.statusText, reading.detail, reading.technicalDetail].compactMap { $0 }.joined(separator: "\n")
     }
 }

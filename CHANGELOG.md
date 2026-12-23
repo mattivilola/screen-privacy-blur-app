@@ -1,5 +1,13 @@
 # Screen Privacy releases
 
+## 0.5.0
+
+- Replace the long system menu with a compact control panel in Screen Privacy's own dark slate and frosted-glass style. Click the eye icon in the menu bar to open it.
+- Turn the head-direction bar into a live eye. Frosted glass slides across it as you look away and covers it completely at the look-away limit.
+- Switch protection, Alarm mode, the camera, and Launch at Login without the panel closing, so you see the result right away.
+- Move Alarm settings to their own page in the panel. Press Esc to go back or close.
+- Keep every existing setting, test, and shortcut, including ⌥⌘P. The panel supports Increase Contrast and Reduce Motion.
+
 ## 0.4.1
 
 - Reduce background work while protection is on and nobody is in view. In normal lighting, Screen Privacy tries exposure corrections at most once a second while the camera keeps finding no faces. Primary face detection runs at the same rate.

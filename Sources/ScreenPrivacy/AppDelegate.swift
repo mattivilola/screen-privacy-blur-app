@@ -7,23 +7,15 @@ import ServiceManagement
 import Sparkle
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private let defaults = UserDefaults.standard
     private let camera = CameraMonitor()
     private var alarm = AlarmState()
     private var tamperEvidence = AlarmTamperEvidence()
-    private let tamperToggleItem = NSMenuItem(title: "Alarm on closed lid or camera loss", action: #selector(toggleTamperAlarm), keyEquivalent: "")
     private let alarmAudio = AlarmAudio()
     private let hardwareMotion = HardwareMotionMonitor()
     private var motionSensorTest: MotionSensorTestController?
-    private let sirenTestItem = NSMenuItem(title: "Test siren and flashing for 3 seconds", action: #selector(testAlarm), keyEquivalent: "")
-    private let previewItem = NSMenuItem(title: "Preview cover for 5 seconds", action: #selector(previewCover), keyEquivalent: "")
     private let keepAwake = AlarmKeepAwake()
-    private let alarmToggleItem = NSMenuItem(title: "Alarm mode", action: #selector(toggleAlarmMode), keyEquivalent: "")
-    private let alarmInfoItem = NSMenuItem()
-    private let alarmExplanation = MenuNoteView(text: "Off. Face the screen, then look away to arm.")
-    private let sensorInfoItem = NSMenuItem()
-    private let powerInfoItem = NSMenuItem()
     private var alarmTimer: Timer?
     private var alarmTestTimer: Timer?
     private var alarmTesting = false
@@ -34,16 +26,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let cover = PrivacyCover()
     private var attention = AttentionState()
     private var statusItem: NSStatusItem!
-    private var appMenu: NSMenu!
+    private var panel: ControlPanelController!
+    private var panelState = ControlPanelState() {
+        didSet { if panelState != oldValue { panel.update(panelState) } }
+    }
     private var updaterController: SPUStandardUpdaterController?
-    private let checkUpdatesItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
-    private let stateItem = NSMenuItem()
-    private let statusHeader = StatusHeaderView()
-    private let attentionMeter = AttentionMeterView(recoveryFraction: AttentionLimits.recoveryFraction)
-    private let toggleItem = NSMenuItem(title: "Enable protection", action: #selector(toggle), keyEquivalent: "")
-    private let cameraMenuItem = NSMenuItem(title: "Camera", action: nil, keyEquivalent: "")
-    private let cameraSubmenu = NSMenu(title: "Camera")
-    private let launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+    private let cameraMenu = NSMenu(title: "Camera")
+    private var statusSymbol = ""
     private var hotKeyRef: EventHotKeyRef?
     private var enabled = false
     private var permissionPending = false
@@ -57,12 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var watchdog: Timer?
     private var previewTimer: Timer?
     private var previewID: UUID?
-    private var menuOpen = false
     private var protectionCoverVisible = false
     private var protectionStatus = "Paused"
-    private var protectionTone = DashboardTone.inactive
-    private var displayedTone = DashboardTone.inactive
-    private var cameraSubtitle = "Camera: Automatic"
+    /// Live frame statuses leave the explanation to the meter's more specific guidance.
+    private var protectionStatusIsLive = false
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
     private var suspended: Bool { sleeping || sessionInactive || screenLocked || screensSleeping }
@@ -81,10 +68,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         keepAwake.onStatusChange = { [weak self] in self?.refreshAlarm() }
         keepAwake.onSafetyStop = { [weak self] reason in
             self?.disarmAlarm()
-            self?.updateStatus("Alarm stopped · \(reason)", tone: .alert)
+            self?.updateStatus("Alarm stopped · \(reason)")
         }
-        buildMenu()
-        if let recoveryStatus = hardwareMotion.recoverPendingInterval() { sensorInfoItem.title = recoveryStatus }
+        buildPanel()
+        if let recoveryStatus = hardwareMotion.recoverPendingInterval() { panelState.sensorStatus = recoveryStatus }
         observeLifecycle()
         registerGlobalHotKey()
         // This launch-only switch supports bundle smoke tests without camera access.
@@ -99,7 +86,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if CommandLine.arguments.contains("--menu-test") {
             cover.captureAllowed = false
-            DispatchQueue.main.async { [weak self] in self?.statusItem.button?.performClick(nil) }
+            let page: ControlPanelView.Page = CommandLine.arguments.contains("--alarm-settings") ? .alarmSettings : .main
+            // The status item needs a moment to be placed before the popover can anchor to it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.panel.open(page: page) }
             return
         }
         // Native presentation checks keep camera capture and automatic updates off.
@@ -108,8 +97,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--message-test") { editMessage(); NSApp.terminate(nil); return }
         if CommandLine.arguments.contains("--permission-test") { screenCapturePermission(); NSApp.terminate(nil); return }
         updaterController = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
-        checkUpdatesItem.target = updaterController
-        checkUpdatesItem.action = #selector(SPUStandardUpdaterController.checkForUpdates(_:))
         if defaults.bool(forKey: "enabled") && AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
             enabled = true
             resume()
@@ -119,50 +106,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func buildMenu() {
+    private func buildPanel() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let menu = NSMenu()
-        appMenu = menu
-        menu.autoenablesItems = false
-        menu.delegate = self
-        // Grouped by purpose: protection, live check, detection, cover, setup, then meta.
-        stateItem.view = statusHeader
-        menu.addItem(stateItem)
-        toggleItem.target = self
-        toggleItem.keyEquivalent = "p"
-        toggleItem.keyEquivalentModifierMask = [.option, .command]
-        menu.addItem(toggleItem)
-        menu.addItem(.separator())
-
-        menu.addItem(.sectionHeader(title: "Camera check"))
-        let meterItem = NSMenuItem()
-        meterItem.view = attentionMeter
-        menu.addItem(meterItem)
-        menu.addItem(.separator())
-
-        menu.addItem(.sectionHeader(title: "Alarm"))
-        alarmToggleItem.target = self
-        alarmToggleItem.image = Self.symbol("bell.badge")
-        menu.addItem(alarmToggleItem)
-        alarmInfoItem.isEnabled = false
-        alarmInfoItem.title = "Off · arms after you look away"
-        alarmInfoItem.view = alarmExplanation
-        menu.addItem(alarmInfoItem)
-        let settingsItem = NSMenuItem(title: "Alarm settings", action: nil, keyEquivalent: "")
-        let settings = NSMenu(title: "Alarm settings")
-        settings.autoenablesItems = false
-        settingsItem.submenu = settings
-        sensorInfoItem.title = "Motion sensor checked when Alarm mode starts"
-        sensorInfoItem.isEnabled = false; settings.addItem(sensorInfoItem)
-        powerInfoItem.title = "Keep awake starts with Alarm mode"
-        powerInfoItem.isEnabled = false; settings.addItem(powerInfoItem)
-        let sensorTest = NSMenuItem(title: "Test motion sensor…", action: #selector(showMotionSensorTest), keyEquivalent: "")
-        sensorTest.target = self
-        sensorTest.image = Self.symbol("waveform.path")
-        settings.addItem(sensorTest)
-        settings.addItem(.separator())
-        let sensitivity = NSMenuItem()
-        sensitivity.view = SettingSliderView(title: "Sensitivity", leftLabel: "Less sensitive", rightLabel: "More sensitive",
+        let headMovement = SettingSliderView(
+            title: "Head movement", leftLabel: "Stricter", rightLabel: "More forgiving",
+            accessibilityLabel: "Head position and look-away tolerance",
+            toolTip: "Higher tolerance allows more head movement and waits longer before covering.",
+            value: attention.tolerance,
+            describe: DashboardFormatting.toleranceReading,
+            onChange: { [weak self] value in self?.setTolerance(value) })
+        let blur = SettingSliderView(
+            title: "Blur level", leftLabel: "Heavy blur", rightLabel: "Readable",
+            accessibilityLabel: "Cover blur level",
+            toolTip: "Drag left to hide more of the cover; right keeps text more readable.",
+            value: blurStrength,
+            describe: DashboardFormatting.blurReading,
+            onChange: { [weak self] value in self?.setBlurStrength(value) })
+        let sensitivity = SettingSliderView(title: "Sensitivity", leftLabel: "Less sensitive", rightLabel: "More sensitive",
             accessibilityLabel: "Alarm movement sensitivity", toolTip: "Higher sensitivity detects smaller sustained acceleration or tilt. A calibrated physical sensor is primary; camera motion is the fallback.",
             value: alarm.sensitivity, describe: { value in
                 SettingReading(valueText: "\(Int(value * 100))%", tierName: value < 0.34 ? "Lower" : (value < 0.67 ? "Balanced" : "Higher"), tone: .balanced,
@@ -172,17 +132,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.alarm.sensitivity = value; self?.defaults.set(value, forKey: "alarmSensitivity")
                 self?.motionSensorTest?.setSensitivity(value)
             })
-        settings.addItem(sensitivity)
-        let volume = NSMenuItem()
-        volume.view = SettingSliderView(title: "Siren volume", leftLabel: "Quiet", rightLabel: "Maximum",
+        let volume = SettingSliderView(title: "Siren volume", leftLabel: "Quiet", rightLabel: "Maximum",
             accessibilityLabel: "Siren loudness", toolTip: "Built-in speaker volume is temporarily set to 100%; this slider controls siren loudness. Previous speaker settings return on disarm.",
             value: sirenLevel, describe: { value in
                 SettingReading(valueText: "\(Int(max(0.1, value) * 100))%", tierName: "", tone: .balanced,
                                detail: "Previous speaker settings return afterward")
             }, onChange: { [weak self] value in self?.defaults.set(max(0.1, value), forKey: "sirenLevel") })
-        settings.addItem(volume)
-        let countdown = NSMenuItem()
-        countdown.view = SettingSliderView(title: "Time to leave", leftLabel: "3 seconds", rightLabel: "30 seconds",
+        let countdown = SettingSliderView(title: "Time to leave", leftLabel: "3 seconds", rightLabel: "30 seconds",
             accessibilityLabel: "Alarm arming countdown", toolTip: "Time to leave before movement detection is armed.",
             value: (alarm.countdown - 3) / 27, describe: { value in
                 SettingReading(valueText: "\(Int((3 + value * 27).rounded())) s", tierName: "", tone: .balanced,
@@ -191,99 +147,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let seconds = (3 + value * 27).rounded()
                 self?.alarm.countdown = seconds; self?.defaults.set(seconds, forKey: "alarmCountdown")
             })
-        settings.addItem(countdown)
-        tamperToggleItem.target = self
-        tamperToggleItem.state = tamperAlarmEnabled ? .on : .off
-        tamperToggleItem.toolTip = "Once armed, a closed lid, missing camera frames, or a black/white camera image triggers the alarm after a short grace period. Camera faults can also trigger it."
-        settings.addItem(tamperToggleItem)
-        settings.addItem(.separator())
-        let sirenNote = NSMenuItem()
-        sirenNote.view = MenuNoteView(text: "The siren test temporarily uses maximum built-in speaker volume. Your previous settings return afterward.")
-        settings.addItem(sirenNote)
-        sirenTestItem.target = self; settings.addItem(sirenTestItem)
-        let power = NSMenuItem(title: "Keep awake with the lid closed…", action: #selector(prepareLidClosed), keyEquivalent: "")
-        power.target = self; settings.addItem(power)
-        menu.addItem(settingsItem)
-        menu.addItem(.separator())
 
-        menu.addItem(.sectionHeader(title: "Privacy detection"))
-        let toleranceItem = NSMenuItem()
-        toleranceItem.view = SettingSliderView(
-            title: "Head movement", leftLabel: "Stricter", rightLabel: "More forgiving",
-            accessibilityLabel: "Head position and look-away tolerance",
-            toolTip: "Higher tolerance allows more head movement and waits longer before covering.",
-            value: attention.tolerance,
-            describe: DashboardFormatting.toleranceReading,
-            onChange: { [weak self] value in self?.setTolerance(value) })
-        menu.addItem(toleranceItem)
-        cameraMenuItem.submenu = cameraSubmenu
-        cameraMenuItem.image = Self.symbol("camera")
+        let actions = ControlPanelActions(
+            toggleProtection: { [weak self] in self?.toggle() },
+            toggleAlarm: { [weak self] in self?.toggleAlarmMode() },
+            chooseCamera: { [weak self] row in
+                self?.cameraMenu.popUp(positioning: nil, at: NSPoint(x: 12, y: row.bounds.maxY), in: row)
+            },
+            editMessage: { [weak self] in self?.editMessage() },
+            previewCover: { [weak self] in self?.previewCover() },
+            screenPermission: { [weak self] in self?.screenCapturePermission() },
+            toggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin() },
+            testMotionSensor: { [weak self] in self?.showMotionSensorTest() },
+            toggleTamperAlarm: { [weak self] in self?.toggleTamperAlarm() },
+            prepareLidClosed: { [weak self] in self?.prepareLidClosed() },
+            testAlarm: { [weak self] in self?.testAlarm() },
+            about: { [weak self] in self?.showAbout() },
+            checkForUpdates: { [weak self] in self?.checkForUpdates() },
+            quit: { NSApp.terminate(nil) },
+            close: { [weak self] in self?.panel.close() })
+        let view = ControlPanelView(
+            sliders: ControlPanelSliders(headMovement: headMovement, blur: blur, sensitivity: sensitivity,
+                                         sirenVolume: volume, timeToLeave: countdown),
+            recoveryFraction: AttentionLimits.recoveryFraction, actions: actions)
+        panel = ControlPanelController(statusItem: statusItem, view: view)
+        panel.onOpen = { [weak self] in self?.panelWillOpen() }
+
+        panelState.tamperAlarm = tamperAlarmEnabled
+        panelState.sensorStatus = "Motion sensor checked when Alarm mode starts"
+        panelState.powerStatus = "Keep awake starts with Alarm mode"
+        cameraMenu.autoenablesItems = false
         updateCameraMenu()
-        menu.addItem(cameraMenuItem)
-        menu.addItem(.separator())
-
-        menu.addItem(.sectionHeader(title: "Screen cover"))
-        let blurItem = NSMenuItem()
-        blurItem.view = SettingSliderView(
-            title: "Blur level", leftLabel: "Heavy blur", rightLabel: "Readable",
-            accessibilityLabel: "Cover blur level",
-            toolTip: "Drag left to hide more of the cover; right keeps text more readable.",
-            value: blurStrength,
-            describe: DashboardFormatting.blurReading,
-            onChange: { [weak self] value in self?.setBlurStrength(value) })
-        menu.addItem(blurItem)
-        let message = NSMenuItem(title: "Screen message…", action: #selector(editMessage), keyEquivalent: "")
-        message.target = self
-        message.image = Self.symbol("text.bubble")
-        menu.addItem(message)
-        previewItem.target = self
-        previewItem.image = Self.symbol("eye")
-        menu.addItem(previewItem)
-        menu.addItem(.separator())
-
-        menu.addItem(.sectionHeader(title: "Setup"))
-        let screenAccess = NSMenuItem(title: "Blurred cover permission…", action: #selector(screenCapturePermission), keyEquivalent: "")
-        screenAccess.target = self
-        screenAccess.image = Self.symbol("rectangle.dashed.badge.record")
-        menu.addItem(screenAccess)
-        launchAtLoginItem.target = self
-        launchAtLoginItem.image = Self.symbol("person.crop.circle.badge.checkmark")
         updateLaunchAtLoginState()
-        menu.addItem(launchAtLoginItem)
-        menu.addItem(.separator())
-
-        let about = NSMenuItem(title: "About Screen Privacy…", action: #selector(showAbout), keyEquivalent: "")
-        about.target = self
-        about.image = Self.symbol("info.circle")
-        menu.addItem(about)
-        checkUpdatesItem.isEnabled = false
-        checkUpdatesItem.image = Self.symbol("arrow.triangle.2.circlepath")
-        menu.addItem(checkUpdatesItem)
-        let quit = NSMenuItem(title: "Quit Screen Privacy", action: #selector(quitApp), keyEquivalent: "q")
-        quit.target = self
-        quit.image = Self.symbol("power")
-        menu.addItem(quit)
-        statusItem.menu = menu
-        updateStatus("Paused", tone: .inactive)
+        updateStatus("Paused")
     }
 
-    private static func symbol(_ name: String) -> NSImage? {
-        NSImage(systemSymbolName: name, accessibilityDescription: nil)
-    }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        guard menu === appMenu else { return }
-        menuOpen = true
-        checkUpdatesItem.isEnabled = updaterController?.updater.canCheckForUpdates ?? false
+    private func panelWillOpen() {
+        panelState.canCheckForUpdates = updaterController?.updater.canCheckForUpdates ?? false
+        updateLaunchAtLoginState()
         refreshAttentionMeter()
     }
 
-    func menuDidClose(_ menu: NSMenu) {
-        guard menu === appMenu else { return }
-        menuOpen = false
+    private func checkForUpdates() {
+        panel.close()
+        updaterController?.checkForUpdates(nil)
     }
 
-    @objc private func toggle() {
+    private func toggle() {
         guard !permissionPending, motionSensorTest == nil else { return }
         disarmAlarm()
         endPreview()
@@ -292,23 +202,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             defaults.set(false, forKey: "enabled")
             stopCapture()
             setCoverVisible(false)
-            updateStatus("Paused", tone: .inactive)
+            updateStatus("Paused")
         } else {
             enableWithPermission()
         }
         refreshAttentionMeter()
-        // Keep the complete menu attached while protection changes the status title.
-        statusItem.menu = appMenu
     }
 
-    @objc private func previewCover() {
+    private func previewCover() {
         guard motionSensorTest == nil, !suspended else { return }
+        panel.close()
         explainScreenCaptureIfNeeded()
         previewTimer?.invalidate()
         let token = UUID()
         previewID = token
         cover.setVisible(true)
-        updateStatus(protectionStatus, tone: protectionTone)
+        renderStatus()
         let timer = Timer(timeInterval: 5, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.previewID == token else { return }
@@ -325,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         previewTimer = nil
         previewID = nil
         cover.setVisible(protectionCoverVisible || alarm.isLatched || alarmTesting)
-        updateStatus(protectionStatus, tone: protectionTone)
+        renderStatus()
     }
 
     private func setCoverVisible(_ visible: Bool) {
@@ -333,7 +242,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cover.setVisible(visible || previewID != nil || alarm.isLatched || alarmTesting)
     }
 
-    @objc private func editMessage() {
+    private func editMessage() {
+        panel.close()
         let editor = MessageEditor()
         guard let message = editor.run(currentMessage: cover.message) else { return }
         defaults.set(message, forKey: "coverMessage")
@@ -351,19 +261,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if alarmRequested { alarmRequested = false; beginAlarmMode() }
         case .notDetermined:
             permissionPending = true
-            toggleItem.isEnabled = false
+            renderStatus()
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 Task { @MainActor in
                     guard let self else { return }
                     self.permissionPending = false
-                    self.toggleItem.isEnabled = self.motionSensorTest == nil
+                    self.renderStatus()
                     if granted { self.enableWithPermission() }
-                    else { self.alarmRequested = false; self.updateStatus("Camera permission required", tone: .alert) }
+                    else { self.alarmRequested = false; self.updateStatus("Camera permission required") }
                 }
             }
         default:
             alarmRequested = false
-            updateStatus("Camera permission required", tone: .alert)
+            updateStatus("Camera permission required")
+            panel.close()
             let alert = NSAlert()
             alert.messageText = "Camera access is needed"
             alert.informativeText = "Enable Screen Privacy in System Settings → Privacy & Security → Camera, then enable protection again. Frames are processed locally and never saved."
@@ -383,11 +294,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         _ = attention.unavailable()
         setCoverVisible(true)
         guard !suspended else {
-            updateStatus("Protection suspended", tone: .inactive)
+            updateStatus("Protection suspended")
             refreshAttentionMeter()
             return
         }
-        updateStatus("Covered · checking attention", tone: .caution)
+        updateStatus("Covered · checking attention")
         refreshAttentionMeter()
         let token = generation
         lastFrame = ProcessInfo.processInfo.systemUptime
@@ -421,7 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case let .frame(analysis):
             guard ProcessInfo.processInfo.systemUptime - analysis.time < 1 else {
                 setCoverVisible(attention.unavailable())
-                updateStatus("Covered · waiting for fresh frames", tone: .alert)
+                updateStatus("Covered · waiting for fresh frames")
                 return
             }
             if lastFrame.map({ analysis.time - $0 > 1 }) == true { alarm.interrupt() }
@@ -434,9 +345,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 refreshAlarm()
             }
             if protectionCoverVisible {
-                updateStatus(Self.coveredStatus(for: analysis), tone: .caution)
+                updateStatus(Self.coveredStatus(for: analysis), isLive: true)
             } else {
-                updateStatus("Protection active", tone: .good)
+                updateStatus("Protection active", isLive: true)
             }
         case let .motion(score, time):
             lastFrame = time
@@ -447,7 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             latestAnalysis = nil
             if !alarm.isLatched { alarm.interrupt() }
             setCoverVisible(attention.unavailable())
-            updateStatus("Covered · \(reason)", tone: .alert)
+            updateStatus("Covered · \(reason)")
         }
     }
 
@@ -463,10 +374,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshAttentionMeter() {
-        guard menuOpen else { return }
-        attentionMeter.update(DashboardFormatting.attentionReading(
+        guard panel.isShown else { return }
+        panelState.meter = DashboardFormatting.attentionReading(
             protectionEnabled: enabled, suspended: suspended, analysis: latestAnalysis,
-            now: ProcessInfo.processInfo.systemUptime, tolerance: attention.tolerance))
+            now: ProcessInfo.processInfo.systemUptime, tolerance: attention.tolerance)
     }
 
     private func checkFreshness() {
@@ -474,7 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard enabled, !suspended, let lastFrame,
               ProcessInfo.processInfo.systemUptime - lastFrame > 1.5 else { return }
         setCoverVisible(attention.unavailable())
-        updateStatus("Covered · camera unavailable; pause to retry", tone: .alert)
+        updateStatus("Covered · camera unavailable; pause to retry")
     }
 
     private func setTolerance(_ value: Double) {
@@ -501,24 +412,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateCameraMenu() {
-        cameraSubmenu.removeAllItems()
+        cameraMenu.removeAllItems()
         let devices = CameraMonitor.availableDevices()
         let selectedID = defaults.string(forKey: "selectedCameraID")
         let selectedName = devices.first(where: { $0.id == selectedID })?.localizedName
-        cameraSubtitle = "Camera: \(selectedName ?? "Automatic")"
-        renderStatusHeader()
+        panelState.cameraName = selectedName ?? "Automatic"
 
         let autoItem = NSMenuItem(title: "Automatic", action: #selector(selectCamera(_:)), keyEquivalent: "")
         autoItem.target = self
         autoItem.representedObject = nil
         autoItem.state = selectedID == nil ? .on : .off
-        cameraSubmenu.addItem(autoItem)
-        cameraSubmenu.addItem(.separator())
+        cameraMenu.addItem(autoItem)
+        cameraMenu.addItem(.separator())
 
         if devices.isEmpty {
             let noneItem = NSMenuItem(title: "No Cameras Found", action: nil, keyEquivalent: "")
             noneItem.isEnabled = false
-            cameraSubmenu.addItem(noneItem)
+            cameraMenu.addItem(noneItem)
         } else {
             for device in devices {
                 let title = device.isSuspended ? "\(device.localizedName) (Closed/Suspended)" : device.localizedName
@@ -527,7 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 item.representedObject = device.id
                 item.state = selectedID == device.id ? .on : .off
                 item.isEnabled = !device.isSuspended
-                cameraSubmenu.addItem(item)
+                cameraMenu.addItem(item)
             }
         }
     }
@@ -543,11 +453,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateLaunchAtLoginState() {
-        let isEnabled = SMAppService.mainApp.status == .enabled
-        launchAtLoginItem.state = isEnabled ? .on : .off
+        panelState.launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
-    @objc private func toggleLaunchAtLogin() {
+    private func toggleLaunchAtLogin() {
         do {
             if SMAppService.mainApp.status == .enabled {
                 try SMAppService.mainApp.unregister()
@@ -556,6 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } catch {
             print("Screen Privacy: Launch at login failed: \(error)")
+            panel.close()
             let alert = NSAlert()
             alert.messageText = "Couldn’t change startup settings"
             alert.informativeText = "Try again, or allow Screen Privacy in System Settings → General → Login Items."
@@ -585,26 +495,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func updateStatus(_ text: String, tone: DashboardTone) {
+    /// Records the protection status; alarm and preview states take precedence when rendered.
+    private func updateStatus(_ text: String, isLive: Bool = false) {
         protectionStatus = text
-        protectionTone = tone
-        let text = alarmEnabled || alarmTesting ? alarmStatus : (previewID == nil ? text : "Preview · 5 seconds")
-        let alarmTone: DashboardTone = alarmTesting || alarm.phase == .alarming || alarmFailure != nil ? .alert : .balanced
-        let tone: DashboardTone = alarmEnabled || alarmTesting ? alarmTone : (previewID == nil ? tone : .balanced)
-        guard stateItem.title != text || displayedTone != tone || statusItem.button?.image == nil else { return }
-        stateItem.title = text
-        displayedTone = tone
-        renderStatusHeader()
-        toggleItem.title = enabled ? "Pause protection" : "Enable protection"
-        toggleItem.image = Self.symbol(enabled ? "pause.circle" : "play.circle")
-        let symbol = enabled ? (cover.isVisible ? "eye.slash.fill" : "eye.fill") : "eye.slash"
-        statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Screen Privacy: \(text)")
-        statusItem.button?.toolTip = "Screen Privacy: \(text)"
+        protectionStatusIsLive = isLive
+        renderStatus()
     }
 
-    private func renderStatusHeader() {
-        let symbol = alarmEnabled || alarmTesting ? "bell" : (enabled ? (cover.isVisible ? "eye.slash" : "eye") : "pause.circle")
-        statusHeader.update(title: stateItem.title, subtitle: cameraSubtitle, tone: displayedTone, symbolName: symbol)
+    /// Derives the panel and status item from the current state. Unchanged values cost nothing further.
+    private func renderStatus() {
+        let override = alarmEnabled || alarmTesting ? alarmStatus : (previewID == nil ? nil : "Preview · 5 seconds")
+        let text = override ?? protectionStatus
+        let parts = DashboardFormatting.statusParts(text)
+        var state = panelState
+        state.title = parts.title
+        state.message = override == nil && protectionStatusIsLive ? nil : parts.message
+        state.mood = alarmTesting || alarm.phase == .alarming || alarmFailure != nil ? .alarm : (enabled ? .watching : .paused)
+        state.protectionEnabled = enabled
+        state.canToggleProtection = !permissionPending && motionSensorTest == nil
+        state.actionsEnabled = motionSensorTest == nil
+        state.alarmOn = alarmEnabled
+        state.alarmStatus = alarmEnabled || alarmTesting ? alarmStatus : "Off. Face the screen, then look away to arm."
+        panelState = state
+
+        let symbol = enabled ? (cover.isVisible ? "eye.slash.fill" : "eye.fill") : "eye.slash"
+        let toolTip = "Screen Privacy: \(text)"
+        guard symbol != statusSymbol || statusItem.button?.toolTip != toolTip else { return }
+        statusSymbol = symbol
+        statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: toolTip)
+        statusItem.button?.toolTip = toolTip
     }
 
     private func observe(_ name: Notification.Name, center: NotificationCenter,
@@ -655,7 +574,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         observe(AVCaptureSession.runtimeErrorNotification, center: .default) { app in
             guard app.enabled, !app.suspended else { return }
             app.setCoverVisible(app.attention.unavailable())
-            app.updateStatus("Covered · camera error; pause to retry", tone: .alert)
+            app.updateStatus("Covered · camera error; pause to retry")
             app.refreshAttentionMeter()
         }
     }
@@ -689,6 +608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showIntroduction() {
+        panel.close()
         let alert = NSAlert()
         alert.messageText = "Privacy when you look away"
         alert.icon = appIcon
@@ -705,7 +625,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if alert.runModal() == .alertFirstButtonReturn { enableWithPermission() }
     }
 
-    @objc private func showAbout() {
+    private func showAbout() {
+        panel.close()
         let alert = NSAlert()
         alert.messageText = "Screen Privacy"
         alert.icon = appIcon
@@ -724,8 +645,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let url = URL(string: "https://github.com/mattivilola/screen-privacy-blur-app#readme") { NSWorkspace.shared.open(url) }
     }
 
-    @objc private func quitApp() { NSApp.terminate(nil) }
-
     private func explainScreenCaptureIfNeeded() {
         // The permission can be revoked or invalidated when a newly signed local
         // build is launched. Do not let the old explanation flag hide the reason
@@ -734,7 +653,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         screenCapturePermission()
     }
 
-    @objc private func screenCapturePermission() {
+    private func screenCapturePermission() {
+        panel.close()
         if CGPreflightScreenCaptureAccess() {
             cover.refreshSnapshotIfNeeded()
             let alert = NSAlert()
@@ -785,7 +705,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
 // MARK: - Alarm mode
 extension AppDelegate {
-    @objc private func toggleAlarmMode() {
+    private func toggleAlarmMode() {
         guard motionSensorTest == nil else { return }
         if alarmEnabled || alarmTesting || alarmRequested { disarmAlarm(); return }
         if enabled { beginAlarmMode() }
@@ -827,12 +747,9 @@ extension AppDelegate {
         cover.alarmSounding = false
         cover.alarmStatus = nil
         cover.setVisible(protectionCoverVisible || previewID != nil)
-        alarmToggleItem.state = .off
-        alarmInfoItem.title = "Off · arms after you look away"
-        alarmExplanation.update(text: "Off. Face the screen, then look away to arm.")
         if alarmAudio.restorationPending {
-            updateStatus("Speaker restore pending · retry disarm", tone: .alert)
-        } else { updateStatus(protectionStatus, tone: protectionTone) }
+            updateStatus("Speaker restore pending · retry disarm")
+        } else { renderStatus() }
     }
 
     private var alarmStatus: String {
@@ -849,7 +766,7 @@ extension AppDelegate {
             if alarm.usesPhysicalPrimary(at: ProcessInfo.processInfo.systemUptime), !sleeping { return "Alarm armed · sensing laptop movement" }
             if fresh { return "Alarm armed · watching camera movement" }
             return "Alarm armed · monitoring unavailable"
-        case .alarming: return "ALARM! · disarm from menu or ⌥⌘P"
+        case .alarming: return "ALARM! · turn off Alarm mode or press ⌥⌘P"
         }
     }
 
@@ -871,19 +788,16 @@ extension AppDelegate {
         let canPresent = !sleeping && !sessionInactive && !screenLocked && !screensSleeping
         cover.alarmSounding = sounding && canPresent
         if alarm.isLatched || alarmTesting { cover.setVisible(canPresent) }
-        alarmToggleItem.state = alarmEnabled ? .on : .off
-        alarmInfoItem.title = alarmStatus
-        alarmExplanation.update(text: alarmStatus)
-        alarmInfoItem.toolTip = "\(hardwareMotion.statusText) · \(keepAwake.statusText)"
-        sensorInfoItem.title = hardwareMotion.isMonitoring ? (alarm.usesPhysicalPrimary(at: now) ? "Motion sensor ready" : "Motion sensor · keep the Mac still") : "Motion sensor unavailable"
-        sensorInfoItem.toolTip = hardwareMotion.statusText
-        powerInfoItem.title = keepAwake.statusText
-        powerInfoItem.toolTip = keepAwake.statusText
-        updateStatus(protectionStatus, tone: protectionTone)
+        panelState.alarmToolTip = "\(hardwareMotion.statusText) · \(keepAwake.statusText)"
+        panelState.sensorStatus = hardwareMotion.isMonitoring ? (alarm.usesPhysicalPrimary(at: now) ? "Motion sensor ready" : "Motion sensor · keep the Mac still") : "Motion sensor unavailable"
+        panelState.sensorToolTip = hardwareMotion.statusText
+        panelState.powerStatus = keepAwake.statusText
+        renderStatus()
     }
 
-    @objc private func testAlarm() {
+    private func testAlarm() {
         guard motionSensorTest == nil, !alarmTesting, !suspended, alarm.phase != .alarming else { return }
+        panel.close()
         alarm.interrupt()
         tamperEvidence.reset()
         alarmTesting = true
@@ -900,7 +814,7 @@ extension AppDelegate {
                 self.cover.alarmSounding = false
                 self.cover.alarmStatus = self.alarmEnabled ? self.alarmStatus : nil
                 self.cover.setVisible(self.protectionCoverVisible || self.previewID != nil || self.alarm.isLatched)
-                self.updateStatus(self.protectionStatus, tone: self.protectionTone)
+                self.renderStatus()
             }
         }
         alarmTestTimer = timer
@@ -908,19 +822,23 @@ extension AppDelegate {
     }
 
     private var tamperAlarmEnabled: Bool { defaults.object(forKey: "alarmOnCameraLoss") as? Bool ?? true }
-    @objc private func toggleTamperAlarm() {
+    private func toggleTamperAlarm() {
         defaults.set(!tamperAlarmEnabled, forKey: "alarmOnCameraLoss")
-        tamperToggleItem.state = tamperAlarmEnabled ? .on : .off
+        panelState.tamperAlarm = tamperAlarmEnabled
         tamperEvidence.reset()
     }
 
-    @objc private func prepareLidClosed() { keepAwake.prepareLidClosed() }
+    private func prepareLidClosed() {
+        panel.close()
+        keepAwake.prepareLidClosed()
+    }
 }
 
 
 // MARK: - Silent physical sensor diagnostic
 extension AppDelegate {
-    @objc private func showMotionSensorTest() {
+    private func showMotionSensorTest() {
+        panel.close()
         if let motionSensorTest { motionSensorTest.present(); return }
         let restoreProtection = enabled
         let test = MotionSensorTestController(sensitivity: alarm.sensitivity, protectionWasEnabled: restoreProtection)
@@ -930,18 +848,15 @@ extension AppDelegate {
         enabled = false
         stopCapture()
         setCoverVisible(false)
-        for item in [toggleItem, alarmToggleItem, previewItem, sirenTestItem] { item.isEnabled = false }
         test.onClose = { [weak self] in
             guard let self else { return }
             self.motionSensorTest = nil
-            self.toggleItem.isEnabled = !self.permissionPending
-            for item in [self.alarmToggleItem, self.previewItem, self.sirenTestItem] { item.isEnabled = true }
             self.enabled = restoreProtection
             if restoreProtection { self.resume() }
-            else { self.updateStatus("Paused", tone: .inactive) }
+            else { self.updateStatus("Paused") }
             self.refreshAttentionMeter()
         }
-        updateStatus("Sensor test · protection paused", tone: .balanced)
+        updateStatus("Sensor test · protection paused")
         refreshAttentionMeter()
         test.present()
     }
